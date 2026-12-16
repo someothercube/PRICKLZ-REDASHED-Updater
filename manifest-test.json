@@ -1,7 +1,7 @@
 {
   "version": "0.10.0",
-  "download_url": https://github.com/someothercube/PRICKLZ-REDASHED-Updater/releases/download/0.10.0/PR-DEMO2.zip,
-  "sha256": 9EFB14BE676628E3FFF9594F604124AAB03C1EF414E28EE89D4E4AA0863D108A,
+  "download_url": "https://github.com/someothercube/PRICKLZ-REDASHED-Updater/releases/download/0.10.0/PR-DEMO2.zip",
+  "sha256": "9EFB14BE676628E3FFF9594F604124AAB03C1EF414E28EE89D4E4AA0863D108A",
   "changelog": [
     "Updater testing build."
   ]
