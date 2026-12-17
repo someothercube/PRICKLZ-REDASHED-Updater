@@ -5,6 +5,13 @@ on:
   release:
     types: [published]
 
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "GitHub Release tag to process"
+        required: true
+        type: string
+
 permissions:
   contents: write
 
@@ -25,8 +32,15 @@ jobs:
       - name: Download release ZIP
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
         run: |
+          if [ -z "$RELEASE_TAG" ]; then
+            echo "ERROR: No release tag supplied."
+            exit 1
+          fi
+
+          echo "Processing release: $RELEASE_TAG"
+
           mkdir -p release
 
           gh release download "$RELEASE_TAG" \
@@ -36,10 +50,14 @@ jobs:
 
           test -f release/PR-DEMO2.zip
 
+          echo "RELEASE_TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
+
+          gh release view "$RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --json body \
+            --jq .body > release/release-notes.txt
+
       - name: Read version and generate manifest
-        env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-          RELEASE_BODY: ${{ github.event.release.body }}
         run: |
           python3 - <<'PY'
           import hashlib
@@ -52,36 +70,37 @@ jobs:
 
           zip_path = Path("release/PR-DEMO2.zip")
 
-          # Exact path inside the update ZIP.
           version_file = "PR-DEMO2/Modules/-- pr_version_demo2.txt"
 
-          # Read the version directly from the ZIP.
+          # Read the version from inside the ZIP.
           with zipfile.ZipFile(zip_path, "r") as archive:
               try:
                   version_bytes = archive.read(version_file)
               except KeyError:
                   raise SystemExit(
-                      f"ERROR: Could not find {version_file} inside the ZIP."
+                      f"ERROR: Missing version file: {version_file}"
                   )
 
           version = version_bytes.decode("utf-8-sig").strip()
 
-          # Require a version in major.minor.patch format.
           if not re.fullmatch(r"\d+\.\d+\.\d+", version):
               raise SystemExit(
-                  f"ERROR: Invalid version in version file: {version!r}"
+                  f"ERROR: Invalid version: {version!r}"
               )
 
-          # Calculate SHA-256 for the complete ZIP.
+          # Calculate SHA-256 of the entire ZIP.
           sha256 = hashlib.sha256()
 
           with zip_path.open("rb") as file:
               for chunk in iter(lambda: file.read(1024 * 1024), b""):
                   sha256.update(chunk)
 
-          # Build the GitHub Release download URL.
+          checksum = sha256.hexdigest().upper()
+
+          # Construct the release download URL.
           repository = os.environ["GITHUB_REPOSITORY"]
           release_tag = os.environ["RELEASE_TAG"]
+
           encoded_tag = urllib.parse.quote(release_tag, safe="")
 
           download_url = (
@@ -89,8 +108,10 @@ jobs:
               f"{encoded_tag}/PR-DEMO2.zip"
           )
 
-          # Use the GitHub Release description as the changelog.
-          release_body = os.environ.get("RELEASE_BODY", "")
+          # Read the GitHub Release description.
+          release_body = Path(
+              "release/release-notes.txt"
+          ).read_text(encoding="utf-8")
 
           changelog = [
               line.strip()
@@ -98,11 +119,11 @@ jobs:
               if line.strip()
           ]
 
-          # Generate the test manifest.
+          # Generate manifest.
           manifest = {
               "version": version,
               "download_url": download_url,
-              "sha256": sha256.hexdigest().upper(),
+              "sha256": checksum,
               "changelog": changelog
           }
 
@@ -114,12 +135,12 @@ jobs:
           print("Manifest generated successfully.")
           print(f"Version: {version}")
           print(f"Download URL: {download_url}")
-          print(f"SHA-256: {sha256.hexdigest().upper()}")
+          print(f"SHA-256: {checksum}")
           PY
 
       - name: Commit updated manifest
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
