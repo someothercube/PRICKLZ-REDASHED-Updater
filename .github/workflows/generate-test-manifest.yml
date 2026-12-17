@@ -1,0 +1,134 @@
+
+name: Generate Test Update Manifest
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: generate-test-manifest
+  cancel-in-progress: false
+
+jobs:
+  generate-manifest:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out main branch
+        uses: actions/checkout@v7
+        with:
+          ref: main
+
+      - name: Download release ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          mkdir -p release
+
+          gh release download "$RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern "PR-DEMO2.zip" \
+            --dir release
+
+          test -f release/PR-DEMO2.zip
+
+      - name: Read version and generate manifest
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_BODY: ${{ github.event.release.body }}
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import re
+          import urllib.parse
+          import zipfile
+          from pathlib import Path
+
+          zip_path = Path("release/PR-DEMO2.zip")
+
+          # Exact path inside the update ZIP.
+          version_file = "PR-DEMO2/Modules/-- pr_version_demo2.txt"
+
+          # Read the version directly from the ZIP.
+          with zipfile.ZipFile(zip_path, "r") as archive:
+              try:
+                  version_bytes = archive.read(version_file)
+              except KeyError:
+                  raise SystemExit(
+                      f"ERROR: Could not find {version_file} inside the ZIP."
+                  )
+
+          version = version_bytes.decode("utf-8-sig").strip()
+
+          # Require a version in major.minor.patch format.
+          if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+              raise SystemExit(
+                  f"ERROR: Invalid version in version file: {version!r}"
+              )
+
+          # Calculate SHA-256 for the complete ZIP.
+          sha256 = hashlib.sha256()
+
+          with zip_path.open("rb") as file:
+              for chunk in iter(lambda: file.read(1024 * 1024), b""):
+                  sha256.update(chunk)
+
+          # Build the GitHub Release download URL.
+          repository = os.environ["GITHUB_REPOSITORY"]
+          release_tag = os.environ["RELEASE_TAG"]
+          encoded_tag = urllib.parse.quote(release_tag, safe="")
+
+          download_url = (
+              f"https://github.com/{repository}/releases/download/"
+              f"{encoded_tag}/PR-DEMO2.zip"
+          )
+
+          # Use the GitHub Release description as the changelog.
+          release_body = os.environ.get("RELEASE_BODY", "")
+
+          changelog = [
+              line.strip()
+              for line in release_body.splitlines()
+              if line.strip()
+          ]
+
+          # Generate the test manifest.
+          manifest = {
+              "version": version,
+              "download_url": download_url,
+              "sha256": sha256.hexdigest().upper(),
+              "changelog": changelog
+          }
+
+          Path("manifest-test.json").write_text(
+              json.dumps(manifest, indent=2) + "\n",
+              encoding="utf-8"
+          )
+
+          print("Manifest generated successfully.")
+          print(f"Version: {version}")
+          print(f"Download URL: {download_url}")
+          print(f"SHA-256: {sha256.hexdigest().upper()}")
+          PY
+
+      - name: Commit updated manifest
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add manifest-test.json
+
+          if git diff --cached --quiet; then
+            echo "Manifest has not changed."
+          else
+            git commit -m "Update test manifest for release $RELEASE_TAG"
+            git push origin HEAD:main
+          fi
